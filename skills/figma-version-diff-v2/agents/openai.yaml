@@ -1,0 +1,4 @@
+interface:
+  display_name: "Figma Version Diff v2"
+  short_description: "Resumable visual diffs with bounded rendering batches"
+  default_prompt: "Use $figma-version-diff-v2 to compare two Figma snapshots and create a verified HTML difference report."

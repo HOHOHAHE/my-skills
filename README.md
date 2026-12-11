@@ -6,7 +6,7 @@ My personal collection of agent skills. Each skill lives in its own folder under
 
 | Skill | Description |
 | --- | --- |
-| _(none yet)_ | |
+| [figma-version-diff-v2](skills/figma-version-diff-v2/) | Compare two Figma or FigJam snapshots with resumable batched rendering and conservative screen matching, producing HTML visual differences. |
 
 ## Layout
 
