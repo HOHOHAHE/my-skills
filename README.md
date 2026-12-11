@@ -1,0 +1,32 @@
+# my-skills
+
+My personal collection of agent skills. Each skill lives in its own folder under `skills/` and is defined by a `SKILL.md` file.
+
+## Skills
+
+| Skill | Description |
+| --- | --- |
+| _(none yet)_ | |
+
+## Layout
+
+```
+my-skills/
+├── skills/
+│   └── <skill-name>/
+│       ├── SKILL.md      # required: the skill itself
+│       ├── references/   # optional: supporting docs
+│       └── scripts/      # optional: helper scripts
+└── templates/
+    └── skill-template/   # copy this to start a new skill
+```
+
+## Adding a skill
+
+1. Copy `templates/skill-template/` to `skills/<skill-name>/`.
+2. Fill in `SKILL.md`: what the skill does, when to use it, and the steps to follow.
+3. Add a row to the table above.
+
+## Notes
+
+- Never commit secrets, tokens, or API keys. Reference environment variables or a secret manager instead.
