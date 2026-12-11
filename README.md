@@ -30,3 +30,4 @@ my-skills/
 ## Notes
 
 - Never commit secrets, tokens, or API keys. Reference environment variables or a secret manager instead.
+- Shell scripts (e.g. `skills/figma-version-diff-v2/scripts/run_compare.sh`) may lose their executable bit when pushed through the GitHub API. After cloning, either run them with `bash scripts/run_compare.sh ...` or restore the bit once with `chmod +x scripts/*.sh`.
