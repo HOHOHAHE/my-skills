@@ -27,10 +27,11 @@ export function magick(args) {
   if (r.error || r.status !== 0) throw new Error(`ImageMagick failed: ${r.error?.message || r.stderr}`);
   return r.stdout.trim();
 }
-export function differenceMask(left, right, mask, tolerance) {
+export function differenceMask(left, right, mask, tolerance, morphology = null) {
   const sizes = [left, right].map(file => magick(['identify', '-format', '%w %h', file]).split(' ').map(Number));
   const size = `${Math.max(...sizes.map(x => x[0]))}x${Math.max(...sizes.map(x => x[1]))}`;
-  magick([left, right, '-background', 'white', '-alpha', 'remove', '-alpha', 'off', '-gravity', 'NorthWest', '-extent', size, '-compose', 'difference', '-composite', '-separate', '-evaluate-sequence', 'max', '-threshold', `${tolerance * 100}%`, mask]);
+  const morphArgs = Array.isArray(morphology) && morphology.length ? ['-morphology', ...morphology] : [];
+  magick([left, right, '-background', 'white', '-alpha', 'remove', '-alpha', 'off', '-gravity', 'NorthWest', '-extent', size, '-compose', 'difference', '-composite', '-separate', '-evaluate-sequence', 'max', '-threshold', `${tolerance * 100}%`, ...morphArgs, mask]);
   const ratio = Number(magick([mask, '-format', '%[fx:mean]', 'info:']));
   if (!Number.isFinite(ratio)) throw new Error('Invalid difference metric');
   return ratio;

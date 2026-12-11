@@ -32,7 +32,7 @@ scripts/run_compare.sh BEFORE.fig AFTER.fig OUTPUT_DIR \
   --min-width 360 --max-width 440 --min-height 700 --max-height 1100
 ```
 
-The runner requires Node.js, npm, and ImageMagick’s `magick`. It installs the pinned renderer in a temporary directory and leaves dependencies out of the workspace.
+The runner requires Node.js, npm, and ImageMagick’s `magick`. It installs the pinned renderer in a temporary directory, applies `scripts/patch_refig.mjs` to eliminate `@grida/refig@0.0.7`’s per-page re-parsing and float allocation bottlenecks, and leaves dependencies out of the workspace.
 
 ## Interpret and verify
 
@@ -47,11 +47,11 @@ Report the comparison labels, counts, notable changes, limitations, output link,
 
 ## Resume and memory
 
-Rendering runs in separate processes, four screens per batch by default. Each batch exits to release memory. Use `--batch-size 1` to reduce memory pressure, or `--scale 1` to reduce image resolution (default 2).
+Rendering runs in parallel worker processes (`--concurrency`, default `min(3, max(1, floor(cpus / 2)))`, range 1–8), eight screens per batch by default (`--batch-size`, range 1–32), at `--scale 1` by default (pass `--scale 2` for 2× resolution). Each screen is sliced to its minimal ancestor chain before rendering so workers avoid rebuilding entire FigJam pages, and each batch exits to release memory.
 
-Re-run the same command and output directory to resume automatically. `.render-cache` stores atomic image checkpoints and hashes; corrupted images are rendered again. Source file hashes, scale, and worker identity guard reuse. Changed inputs or rendering settings require a new output directory. Keep the old skill and existing reports intact.
+Re-run the same command and output directory to resume automatically. `.render-cache` stores atomic image checkpoints and hashes; corrupted images are rendered again. Source file hashes, scale, and worker identity guard reuse; `--batch-size` and `--concurrency` can be changed safely when resuming. Changed inputs or `--scale` require a new output directory. Keep the old skill and existing reports intact.
 
-On memory failure, retry once with `--batch-size 1`; if one screen still fails, report the failing node and preserve its cache. Do not restart all work or keep increasing heap limits. Workers time out after five minutes. Use printed progress rather than assuming silence indicates success. A failed rerun may leave an older report; check exit status before claiming success.
+On memory failure, retry once with `--concurrency 1 --batch-size 1`; if one screen still fails, report the failing node and preserve its cache. Do not restart all work or keep increasing heap limits. Workers time out after five minutes. Use printed progress rather than assuming silence indicates success. A failed rerun may leave an older report; check exit status before claiming success.
 
 ## Metrics and reporting limits
 

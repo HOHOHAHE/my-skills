@@ -20,5 +20,6 @@ task_temp_dir=$(mktemp -d)
 trap 'rm -rf "$task_temp_dir"' EXIT HUP INT TERM
 
 npm install --prefix "$task_temp_dir" --silent --no-audit --no-fund @grida/refig@0.0.7
+node "$skill_script_dir/patch_refig.mjs" "$task_temp_dir/node_modules/@grida/refig/dist"
 REFIG_MODULE_PATH="$task_temp_dir/node_modules/@grida/refig/dist/index.mjs" \
   node "$skill_script_dir/compare_versions.mjs" "$before_file" "$after_file" "$output_dir" "$@"

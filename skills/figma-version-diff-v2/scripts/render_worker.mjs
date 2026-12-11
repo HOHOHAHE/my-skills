@@ -1,10 +1,24 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { deserialize } from 'node:v8';
 import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const { FigmaDocument, FigmaRenderer } = await import(pathToFileURL(process.env.REFIG_MODULE_PATH));
-const document = FigmaDocument.fromFile(job.source);
-document.listFontFamilies();
+let document;
+if (job.sliced) {
+  const pages = job.items.map(item => deserialize(fs.readFileSync(item.sliceFile)));
+  const zip_files = {};
+  if (job.imagesDir && fs.existsSync(job.imagesDir)) {
+    for (const name of fs.readdirSync(job.imagesDir)) {
+      zip_files['images/' + name] = new Uint8Array(fs.readFileSync(path.join(job.imagesDir, name)));
+    }
+  }
+  document = new FigmaDocument({ pages, zip_files, metadata: job.metadata || { version: 110 } });
+} else {
+  document = FigmaDocument.fromFile(job.source);
+  document.listFontFamilies();
+}
 const renderer = new FigmaRenderer(document);
 try {
   for (const item of job.items) {

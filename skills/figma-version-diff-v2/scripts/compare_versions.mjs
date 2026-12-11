@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { serialize } from "node:v8";
+import { spawn } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { normalize, matchRecreated, magick, differenceMask, cached } from './core.mjs';
 import { buildReport } from './report.mjs';
@@ -14,6 +15,7 @@ if (argv.length < 3 || !process.env.REFIG_MODULE_PATH) {
 }
 
 const [beforeFile, afterFile, outputDir] = argv.splice(0, 3);
+const defaultConcurrency = Math.min(3, Math.max(1, Math.floor((os.cpus()?.length || 2) / 2)));
 const options = {
   beforeLabel: path.basename(beforeFile),
   afterLabel: path.basename(afterFile),
@@ -23,9 +25,11 @@ const options = {
   maxHeight: 1000,
   threshold: 0.001,
   title: "Figma version comparison",
-  batchSize: 4,
-  scale: 2,
+  batchSize: 8,
+  concurrency: defaultConcurrency,
+  scale: 1,
   colorTolerance: 0.03,
+  morphology: "",
 };
 const optionMap = {
   "--before-label": "beforeLabel",
@@ -37,16 +41,18 @@ const optionMap = {
   "--threshold": "threshold",
   "--title": "title",
   "--batch-size": "batchSize",
+  "--concurrency": "concurrency",
   "--scale": "scale",
   "--color-tolerance": "colorTolerance",
+  "--morphology": "morphology",
 };
 for (let index = 0; index < argv.length; index += 2) {
   const key = optionMap[argv[index]];
   if (!key || argv[index + 1] === undefined) throw new Error(`Unknown or incomplete option: ${argv[index]}`);
-  options[key] = ["beforeLabel", "afterLabel", "title"].includes(key) ? argv[index + 1] : Number(argv[index + 1]);
+  options[key] = ["beforeLabel", "afterLabel", "title", "morphology"].includes(key) ? argv[index + 1] : Number(argv[index + 1]);
 }
 if (![options.minWidth, options.maxWidth, options.minHeight, options.maxHeight, options.threshold].every(Number.isFinite)) throw new Error("Numeric options must be valid numbers");
-if (options.minWidth > options.maxWidth || options.minHeight > options.maxHeight || options.minWidth <= 0 || options.minHeight <= 0 || options.threshold <= 0 || options.threshold > 1 || !Number.isFinite(options.colorTolerance) || options.colorTolerance < 0 || options.colorTolerance >= 1 || !Number.isInteger(options.batchSize) || options.batchSize < 1 || options.batchSize > 16 || !Number.isFinite(options.scale) || options.scale <= 0 || options.scale > 4) throw new Error('Invalid dimensions, thresholds, scale or batch size');
+if (options.minWidth > options.maxWidth || options.minHeight > options.maxHeight || options.minWidth <= 0 || options.minHeight <= 0 || options.threshold <= 0 || options.threshold > 1 || !Number.isFinite(options.colorTolerance) || options.colorTolerance < 0 || options.colorTolerance >= 1 || !Number.isInteger(options.batchSize) || options.batchSize < 1 || options.batchSize > 32 || !Number.isInteger(options.concurrency) || options.concurrency < 1 || options.concurrency > 8 || !Number.isFinite(options.scale) || options.scale <= 0 || options.scale > 4) throw new Error('Invalid dimensions, thresholds, scale, concurrency or batch size');
 
 const { FigmaDocument } = await import(pathToFileURL(process.env.REFIG_MODULE_PATH));
 const assetsDir = path.join(outputDir, "assets");
@@ -71,18 +77,21 @@ const coverage = [];
 function collectScreens(document) {
   const screens = [];
   let excludedSize = 0;
-  function walk(node, parent, page, ancestors = [], insideScreen = false) {
+  function walk(node, parent, pageName, pageMeta, ancestors = [], ancestorNodes = [], insideScreen = false) {
     const width = node.size?.x ?? 0;
     const height = node.size?.y ?? 0;
     const candidate = ["FRAME", "GROUP"].includes(node.type)
       && width >= options.minWidth && width <= options.maxWidth
       && height >= options.minHeight && height <= options.maxHeight
       && !insideScreen;
-    if (candidate) screens.push({ id: node.id, name: node.name || "Untitled", page, context: ancestors.join('/'), node });
+    if (candidate) screens.push({ id: node.id, name: node.name || "Untitled", page: pageName, context: ancestors.join('/'), node, pageMeta, ancestorNodes });
     else if (!insideScreen && ['FRAME', 'GROUP'].includes(node.type)) excludedSize++;
-    for (const child of node.children || []) walk(child, node, page, [...ancestors, node.name || node.type], insideScreen || candidate);
+    for (const child of node.children || []) walk(child, node, pageName, pageMeta, [...ancestors, node.name || node.type], [...ancestorNodes, node], insideScreen || candidate);
   }
-  for (const page of document._figFile.pages) for (const root of page.rootNodes) walk(root, null, page.name);
+  for (const page of document._figFile.pages) {
+    const { rootNodes, ...pageMeta } = page;
+    for (const root of rootNodes) walk(root, null, page.name, pageMeta);
+  }
   coverage.push({ selected: screens.length, excludedSize, note: 'Nested candidates inside selected screens excluded; excludedSize counts non-matching frames/groups.' });
   return screens;
 }
@@ -101,7 +110,8 @@ function pixelDifference(left, right, key) {
   const rightPath = path.join(tempDir, `${key}-right.png`);
   fs.writeFileSync(leftPath, left.buffer);
   fs.writeFileSync(rightPath, right.buffer);
-  return differenceMask(leftPath, rightPath, path.join(tempDir, `${key}-mask.png`), options.colorTolerance);
+  const morphArgs = options.morphology ? options.morphology.trim().split(/\s+/) : null;
+  return differenceMask(leftPath, rightPath, path.join(tempDir, `${key}-mask.png`), options.colorTolerance, morphArgs);
 }
 
 function saveImage(side, screen, rendered) {
@@ -162,16 +172,98 @@ if (fs.existsSync(manifestFile) && fs.readFileSync(manifestFile, 'utf8') !== JSO
 fs.writeFileSync(manifestFile, JSON.stringify(provenance));
 const neededBefore = [...suspected, ...recreated].map(pair => pair[0]).concat(removed);
 const neededAfter = [...suspected, ...recreated].map(pair => pair[1]).concat(added);
-for (const [side, source, screens] of [['before', beforeFile, neededBefore], ['after', afterFile, neededAfter]]) {
+const workerScript = fileURLToPath(new URL('./render_worker.mjs', import.meta.url));
+function runRenderBatch(jobFile, timeoutMs = 300000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerScript, jobFile], { stdio: 'inherit' });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error('ETIMEDOUT'));
+      else if (code !== 0) reject(new Error(signal || String(code)));
+      else resolve();
+    });
+  });
+}
+for (const [side, source, document, screens] of [['before', beforeFile, beforeDocument, neededBefore], ['after', afterFile, afterDocument, neededAfter]]) {
   const missing = screens.filter(screen => !cached(cachePath(side, screen)));
-  console.log(`${side}: ${screens.length - missing.length}/${screens.length} cached; ${missing.length} to render`);
-  for (let offset = 0; offset < missing.length; offset += options.batchSize) {
-    const items = missing.slice(offset, offset + options.batchSize).map(screen => ({ id: screen.id, name: screen.name, file: cachePath(side, screen) }));
-    const jobFile = path.join(tempDir, 'job.json');
-    fs.writeFileSync(jobFile, JSON.stringify({ source, scale: options.scale, items }));
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./render_worker.mjs', import.meta.url)), jobFile], { stdio: 'inherit', timeout: 300000 });
-    if (result.error || result.status !== 0) throw new Error(`Render batch failed (${result.error?.message || result.signal || result.status}). Re-run to resume; reduce --batch-size for memory failures.`);
-    console.log(`${side}: ${screens.length - missing.length + offset + items.length}/${screens.length} complete`);
+  const canSlice = Boolean(document._figFile?.metadata && document._figFile?.zip_files);
+  console.log(`${side}: ${screens.length - missing.length}/${screens.length} cached; ${missing.length} to render (batch=${options.batchSize}, concurrency=${options.concurrency}, scale=${options.scale}${canSlice ? ', sliced' : ''})`);
+  const batches = [];
+  let imagesDir = null;
+  let metadata = null;
+  if (missing.length) {
+    if (canSlice) {
+      imagesDir = path.join(tempDir, `images-${side}`);
+      const slicesDir = path.join(tempDir, `slices-${side}`);
+      fs.mkdirSync(imagesDir, { recursive: true });
+      fs.mkdirSync(slicesDir, { recursive: true });
+      metadata = document._figFile.metadata;
+      for (const [key, data] of Object.entries(document._figFile.zip_files)) {
+        if (!key.startsWith('images/')) continue;
+        const name = key.slice('images/'.length);
+        if (!name || name.includes('/') || name.includes('..')) continue;
+        fs.writeFileSync(path.join(imagesDir, name), data);
+      }
+      const prepared = missing.map(screen => {
+        const root = screen.ancestorNodes.reduceRight((child, ancestor) => ({ ...ancestor, children: [child] }), screen.node);
+        const sliceData = serialize({ ...screen.pageMeta, rootNodes: [root] });
+        const sliceFile = path.join(slicesDir, `${hash(screen.id)}.bin`);
+        fs.writeFileSync(sliceFile, sliceData);
+        return { id: screen.id, name: screen.name, file: cachePath(side, screen), sliceFile, weight: sliceData.byteLength };
+      }).sort((a, b) => b.weight - a.weight);
+      const bucketCount = Math.ceil(prepared.length / options.batchSize);
+      const buckets = Array.from({ length: bucketCount }, () => ({ weight: 0, items: [] }));
+      for (const item of prepared) {
+        let best = null;
+        for (const bucket of buckets) {
+          if (bucket.items.length >= options.batchSize) continue;
+          if (!best || bucket.weight < best.weight) best = bucket;
+        }
+        best.weight += item.weight + 1e5;
+        best.items.push({ id: item.id, name: item.name, file: item.file, sliceFile: item.sliceFile });
+      }
+      for (const bucket of buckets) if (bucket.items.length) batches.push(bucket.items);
+    } else {
+      for (let offset = 0; offset < missing.length; offset += options.batchSize) {
+        batches.push(missing.slice(offset, offset + options.batchSize).map(screen => ({ id: screen.id, name: screen.name, file: cachePath(side, screen) })));
+      }
+    }
+  }
+  for (const screen of screens) { screen.node = null; screen.ancestorNodes = null; screen.pageMeta = null; }
+  let completed = screens.length - missing.length;
+  let nextIndex = 0;
+  const errors = [];
+  const workerCount = Math.min(options.concurrency, batches.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (errors.length) return;
+      const batchIndex = nextIndex++;
+      if (batchIndex >= batches.length) return;
+      const items = batches[batchIndex];
+      const jobFile = path.join(tempDir, `job-${side}-${batchIndex}.json`);
+      fs.writeFileSync(jobFile, JSON.stringify({ source, scale: options.scale, sliced: canSlice, imagesDir, metadata, items }));
+      try {
+        await runRenderBatch(jobFile);
+        completed += items.length;
+        console.log(`${side}: ${completed}/${screens.length} complete`);
+      } catch (error) {
+        const ids = items.map(item => item.id).join(', ');
+        errors.push(`batch ${batchIndex} [${ids}]: ${error.message}`);
+      }
+    }
+  }));
+  if (errors.length) {
+    throw new Error(`Render batch failed (${errors[0]}). Re-run to resume; reduce --concurrency 1 --batch-size 1 for memory failures.`);
   }
 }
 const changes = [];
@@ -229,6 +321,10 @@ const counts = Object.fromEntries(Object.keys(typeOrder).map((type) => [type, ch
 const report = { title: options.title, beforeLabel: options.beforeLabel, afterLabel: options.afterLabel, screenCounts: { before: beforeScreens.length, after: afterScreens.length }, counts, unchanged, metadataChanges, settings: { dimensions: [options.minWidth, options.maxWidth, options.minHeight, options.maxHeight], pixelThreshold: options.threshold }, changes };
 Object.assign(report, { provenance, coverage: { before: coverage[0], after: coverage[1] }, ambiguous, limitations: ['Unmatched nodes are not confirmed product additions/removals.', 'External renderer fidelity and fonts require visual verification.', 'Structure matching does not resolve external component or asset dependencies.'] });
 report.settings.colorTolerance = options.colorTolerance;
+report.settings.morphology = options.morphology || 'none';
+report.settings.scale = options.scale;
+report.settings.batchSize = options.batchSize;
+report.settings.concurrency = options.concurrency;
 for (const change of changes) for (const field of ['before', 'after', 'diff']) if (change[field]) magick(['identify', path.join(outputDir, change[field])]);
 fs.writeFileSync(path.join(outputDir, "report.json.tmp"), JSON.stringify(report, null, 2));
 fs.renameSync(path.join(outputDir, "report.json.tmp"), path.join(outputDir, "report.json"));
